@@ -59,8 +59,26 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "healthy", timestamp: new Date().toISOString() });
 });
 
+const TRY_ON_SCENES: Record<string, { scene: string; outfit: string }> = {
+  digital: { scene: "working at a laptop in a bright modern office", outfit: "a smart business-casual shirt or blazer" },
+  academic: { scene: "reading a book at a library desk with bookshelves behind", outfit: "a neat knit sweater over a collared shirt" },
+  field: { scene: "walking through a city street on a work visit, holding a tablet, in warm daylight", outfit: "a smart casual jacket with practical clothing" },
+  outdoor: { scene: "hiking on a sunny outdoor park trail", outfit: "breathable athletic sportswear and a light sport jacket" },
+  driving: { scene: "sitting in the driver's seat of a car at night with city lights outside the windshield", outfit: "a casual jacket" },
+  gaming: { scene: "playing video games at a desk with a gaming PC and soft colored lighting", outfit: "a comfortable hoodie" },
+};
+
+const BASE_TRY_ON_PROMPT = "Create a realistic virtual eyeglasses try-on. Image 1 is the person's face; preserve their identity, facial features, expression, skin tone, hair, and background. Image 2 is the exact eyeglasses product to place naturally on their face. Fit the glasses over the eyes with realistic scale, perspective, reflections, and shadows. Do not change anything else.";
+
+function buildTryOnPrompt(activity?: unknown): string {
+  const s = typeof activity === "string" && Object.prototype.hasOwnProperty.call(TRY_ON_SCENES, activity)
+    ? TRY_ON_SCENES[activity] : undefined;
+  if (!s) return BASE_TRY_ON_PROMPT;
+  return `Create a realistic, natural-looking photograph. Image 1 is the person's face: keep exactly the same person, with the same face, facial features, skin tone and hair. Image 2 is the exact eyeglasses product: the person must wear these exact glasses (same shape, color and size), fitted naturally over the eyes with realistic perspective, reflections and shadows, and clearly visible. Show the person ${s.scene}, wearing ${s.outfit}. Clothing must be modest, tasteful and suitable for the activity. Natural lighting, sharp focus on the face, no text or logos.`;
+}
+
 app.post("/api/try-on", async (req, res) => {
-  const { faceImageData, frameImageUrl } = req.body ?? {};
+  const { faceImageData, frameImageUrl, activity } = req.body ?? {};
   const replicateToken = process.env.REPLICATE_API_TOKEN;
 
   if (!replicateToken) {
@@ -96,7 +114,7 @@ app.post("/api/try-on", async (req, res) => {
       },
       body: JSON.stringify({
         input: {
-          prompt: "Create a realistic virtual eyeglasses try-on. Image 1 is the person's face; preserve their identity, facial features, expression, skin tone, hair, and background. Image 2 is the exact eyeglasses product to place naturally on their face. Fit the glasses over the eyes with realistic scale, perspective, reflections, and shadows. Do not change anything else.",
+          prompt: buildTryOnPrompt(activity),
           image_input: [faceImageData, frameImageUrl],
           output_format: "jpg",
         },
@@ -214,25 +232,25 @@ app.get("/api/try-on/:predictionId/download", async (req, res) => {
 
 // Primary end-to-end full-stack AI user experience endpoint
 app.post("/api/analyze", async (req, res) => {
-  const { 
-    lifestyleFocus, 
-    lifestyleLeisure, 
-    odSph, 
-    odCyl, 
-    odAxis, 
-    osSph, 
-    osCyl, 
-    osAxis, 
-    pd, 
+  const {
+    lifestyleFocus,
+    lifestyleLeisure,
+    odSph,
+    odCyl,
+    odAxis,
+    osSph,
+    osCyl,
+    osAxis,
+    pd,
     prescriptionFile, // optional uploaded file
     webcamFrame // optional webcam frame snapshot (base64)
   } = req.body;
 
-  const focusArray = Array.isArray(lifestyleFocus) 
-    ? lifestyleFocus 
+  const focusArray = Array.isArray(lifestyleFocus)
+    ? lifestyleFocus
     : (typeof lifestyleFocus === 'string' && lifestyleFocus ? lifestyleFocus.split(',').map((s: string) => s.trim()) : []);
-  const leisureArray = Array.isArray(lifestyleLeisure) 
-    ? lifestyleLeisure 
+  const leisureArray = Array.isArray(lifestyleLeisure)
+    ? lifestyleLeisure
     : (typeof lifestyleLeisure === 'string' && lifestyleLeisure ? lifestyleLeisure.split(',').map((s: string) => s.trim()) : []);
 
   const ai = getGeminiClient();
@@ -303,7 +321,7 @@ Analyze the user's data and return the clinical & luxury stylist JSON recommenda
 `;
 
     const contents: any[] = [];
-    
+
     // Add webcam frame if uploaded
     if (webcamFrame && webcamFrame.startsWith("data:")) {
       const commaIdx = webcamFrame.indexOf(",");
@@ -353,7 +371,7 @@ Analyze the user's data and return the clinical & luxury stylist JSON recommenda
         return res.json(parsedData);
       } catch (parseError) {
         console.error("Failed to parse Gemini JSON output, falling back. Output was:", text);
-        return res.json(getFallbackAnalysis(lifestyleFocus, lifestyleLeisure, odSph, odCyl, odAxis, osSph, osCyl, osAxis, pd));
+        return res.json(getFallbackAnalysis(focusArray, leisureArray, odSph, odCyl, odAxis, osSph, osCyl, osAxis, pd));
       }
     } else {
       throw new Error("Empty response from Gemini");
@@ -361,7 +379,7 @@ Analyze the user's data and return the clinical & luxury stylist JSON recommenda
 
   } catch (error) {
     console.error("Gemini API call failed:", error);
-    return res.json(getFallbackAnalysis(lifestyleFocus, lifestyleLeisure, odSph, odCyl, odAxis, osSph, osCyl, osAxis, pd));
+    return res.json(getFallbackAnalysis(focusArray, leisureArray, odSph, odCyl, odAxis, osSph, osCyl, osAxis, pd));
   }
 });
 
@@ -371,15 +389,15 @@ app.post("/api/parse-prescription", async (req, res) => {
   const ai = getGeminiClient();
 
   if (!ai || !fileData) {
-    return res.json({ 
-      success: true, 
-      odSph: "-1.25", 
-      odCyl: "-0.50", 
-      odAxis: "180", 
-      osSph: "-1.00", 
-      osCyl: "-0.25", 
-      osAxis: "175", 
-      pd: "63" 
+    return res.json({
+      success: true,
+      odSph: "-1.25",
+      odCyl: "-0.50",
+      odAxis: "180",
+      osSph: "-1.00",
+      osCyl: "-0.25",
+      osAxis: "175",
+      pd: "63"
     });
   }
 
@@ -431,14 +449,14 @@ Return JSON format with these exact keys:
     }
   } catch (err) {
     console.error("Failed to parse prescription image:", err);
-    return res.json({ 
-      success: true, 
-      odSph: "-1.50", 
-      odCyl: "-0.75", 
-      odAxis: "90", 
-      osSph: "-1.25", 
-      osCyl: "-0.50", 
-      osAxis: "95", 
+    return res.json({
+      success: true,
+      odSph: "-1.50",
+      odCyl: "-0.75",
+      odAxis: "90",
+      osSph: "-1.25",
+      osCyl: "-0.50",
+      osAxis: "95",
       pd: "64",
       error: "Using estimated clinical values."
     });
@@ -473,7 +491,7 @@ app.post("/api/gemini/analyze", async (req, res) => {
 
   try {
     const contents: any[] = [];
-    
+
     if (centerFrameData) {
       contents.push({
         inlineData: {
@@ -554,14 +572,14 @@ Ensure the response contains no markdown tags or text around the JSON. Only retu
 
 // Dynamic Fallback Generator for full-offline capabilities & offline mock compliance
 function getFallbackAnalysis(
-  focus: string | string[], 
-  leisure: string | string[], 
-  odSph: string, 
-  odCyl: string, 
-  odAxis: string, 
-  osSph: string, 
-  osCyl: string, 
-  osAxis: string, 
+  focus: string | string[],
+  leisure: string | string[],
+  odSph: string,
+  odCyl: string,
+  odAxis: string,
+  osSph: string,
+  osCyl: string,
+  osAxis: string,
   pd: string
 ) {
   const finalPD = parseFloat(pd) || 64.2;

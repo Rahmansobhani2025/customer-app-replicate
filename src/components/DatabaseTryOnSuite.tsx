@@ -1,15 +1,15 @@
 import React, { useState, useEffect, useRef } from "react";
-import { 
-  Sparkles, 
-  Sliders, 
-  Check, 
-  Globe, 
-  Camera, 
-  Download, 
-  Maximize2, 
-  X, 
-  ZoomIn, 
-  ZoomOut, 
+import {
+  Sparkles,
+  Sliders,
+  Check,
+  Globe,
+  Camera,
+  Download,
+  Maximize2,
+  X,
+  ZoomIn,
+  ZoomOut,
   RotateCcw,
   Lock,
   ArrowRight,
@@ -20,12 +20,12 @@ import {
   ChevronLeft
 } from "lucide-react";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
-import { 
-  BiometricAnalysisResult, 
-  LensUpgrades, 
-  LensTypeOption, 
-  LensIndexOption, 
-  OrderBumpItem 
+import {
+  BiometricAnalysisResult,
+  LensUpgrades,
+  LensTypeOption,
+  LensIndexOption,
+  OrderBumpItem
 } from "../types";
 import LensBuilder from "./LensBuilder";
 import FunnelTrustBadges from "./FunnelTrustBadges";
@@ -189,49 +189,57 @@ export default function DatabaseTryOnSuite({
         return;
       }
 
-      const startResponse = await fetch("/api/try-on", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          faceImageData: capturedFrames.center,
-          frameImageUrl: matchedMediaUrl,
-        }),
-      });
-      const prediction = await startResponse.json().catch(() => ({}));
-      if (!startResponse.ok) {
-        throw new Error(prediction.error || `Try-on request failed (${startResponse.status}).`);
-      }
-      if (!prediction.id) {
-        throw new Error("Replicate did not return a prediction ID.");
-      }
+      const activities = [...new Set([...lifestyleFocus, ...lifestyleLeisure])]
+        .filter((a) => a in DEMO_ACTIVITY_LABELS)
+        .slice(0, 3); // max 3 images per click (each one is a paid Replicate run)
+      if (activities.length === 0) activities.push("digital");
+      const frameName = matchedEyeglass.frame_name || matchedEyeglass.model_name || "Eyewear frame";
+      const failures: string[] = [];
 
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        if (prediction.status === "succeeded") {
-          const output = Array.isArray(prediction.output) ? prediction.output[0] : prediction.output;
-          if (typeof output !== "string") throw new Error("Replicate did not return an image.");
-          setTryOnPreviews([{
-            imageUrl: output,
-            downloadUrl: `/api/try-on/${encodeURIComponent(prediction.id)}/download`,
-            frameName: matchedEyeglass.frame_name || matchedEyeglass.model_name || "Eyewear frame",
-          }]);
-          return;
-        }
-        if (prediction.status === "failed" || prediction.status === "canceled") {
-          throw new Error(prediction.error || "Replicate could not generate the try-on image.");
-        }
+      for (const activity of activities) {
+        try {
+          const startResponse = await fetch("/api/try-on", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ faceImageData: capturedFrames.center, frameImageUrl: matchedMediaUrl, activity }),
+          });
+          const prediction = await startResponse.json().catch(() => ({}));
+          if (!startResponse.ok) throw new Error(prediction.error || `Try-on request failed (${startResponse.status}).`);
+          if (!prediction.id) throw new Error("Replicate did not return a prediction ID.");
 
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const statusResponse = await fetch(`/api/try-on/${encodeURIComponent(prediction.id)}`);
-        const status = await statusResponse.json().catch(() => ({}));
-        if (!statusResponse.ok) {
-          throw new Error(status.error || `Could not check try-on status (${statusResponse.status}).`);
+          let finished = false;
+          for (let attempt = 0; attempt < 30; attempt += 1) {
+            if (prediction.status === "succeeded") {
+              const output = Array.isArray(prediction.output) ? prediction.output[0] : prediction.output;
+              if (typeof output !== "string") throw new Error("Replicate did not return an image.");
+              const labels = DEMO_ACTIVITY_LABELS[activity];
+              setTryOnPreviews((prev) => [...prev, {
+                imageUrl: output,
+                downloadUrl: `/api/try-on/${encodeURIComponent(prediction.id)}/download`,
+                frameName,
+                activityLabel: isArabic ? labels.ar : labels.en,
+              }]);
+              finished = true;
+              break;
+            }
+            if (prediction.status === "failed" || prediction.status === "canceled") {
+              throw new Error(prediction.error || "Replicate could not generate the try-on image.");
+            }
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            const statusResponse = await fetch(`/api/try-on/${encodeURIComponent(prediction.id)}`);
+            const status = await statusResponse.json().catch(() => ({}));
+            if (!statusResponse.ok) throw new Error(status.error || `Could not check try-on status (${statusResponse.status}).`);
+            prediction.status = status.status;
+            prediction.output = status.output;
+            prediction.error = status.error;
+          }
+          if (!finished) throw new Error("Image generation is taking longer than expected.");
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : "Could not generate an image.");
         }
-        prediction.status = status.status;
-        prediction.output = status.output;
-        prediction.error = status.error;
       }
-
-      throw new Error("Image generation is taking longer than expected. Please try again.");
+      if (failures.length === activities.length) throw new Error(failures[0]);
+      if (failures.length > 0) setTryOnError(`${failures.length} of ${activities.length} images could not be generated.`);
     } catch (error) {
       setTryOnError(error instanceof Error ? error.message : "Could not generate the try-on image.");
     } finally {
@@ -265,7 +273,7 @@ export default function DatabaseTryOnSuite({
 
   return (
     <div className="space-y-12 pt-8 animate-in fade-in duration-700" id="db-eyewear-suite">
-      
+
       {/* Section Title */}
       <div className="text-center md:text-start border-b border-white/5 pb-4">
         <span className="font-mono text-[10px] text-brand-gold uppercase tracking-[0.3em] font-bold block mb-1">
@@ -276,8 +284,8 @@ export default function DatabaseTryOnSuite({
           <span>{isArabic ? "توصية النظارات وباقة العدسات المخصصة" : "Bespoke Eyewear Match & Custom Package"}</span>
         </h3>
         <p className="font-mono text-[10px] text-zinc-400 uppercase tracking-widest mt-1">
-          {isArabic 
-            ? "نظام الذكاء الاصطناعي طابق قياساتك الحيوية مع الإطار الأنسب من المخزون مع باقة عدسات مخصصة" 
+          {isArabic
+            ? "نظام الذكاء الاصطناعي طابق قياساتك الحيوية مع الإطار الأنسب من المخزون مع باقة عدسات مخصصة"
             : "AI matched your facial morphology against inventory with dynamic optical lens precision calibration"}
         </p>
       </div>
@@ -301,11 +309,10 @@ export default function DatabaseTryOnSuite({
               <div
                 key={item.id}
                 onClick={() => handleSelectEyeglass(item)}
-                className={`p-3 rounded-lg border cursor-pointer transition-all flex flex-col justify-between text-center ${
-                  isSelected
+                className={`p-3 rounded-lg border cursor-pointer transition-all flex flex-col justify-between text-center ${isSelected
                     ? "border-brand-gold bg-brand-gold/10 shadow-[0_0_15px_color-mix(in_srgb,var(--color-brand-gold)_20%,transparent)] ring-1 ring-brand-gold"
                     : "border-white/10 bg-[#121212] hover:border-white/30 hover:bg-[#181818]"
-                }`}
+                  }`}
               >
                 <div className="h-16 flex items-center justify-center mb-2">
                   {itemMediaUrl ? (
@@ -330,7 +337,7 @@ export default function DatabaseTryOnSuite({
 
       {/* Main Matched Frame Card */}
       <div className="max-w-4xl mx-auto space-y-8">
-        
+
         {isLoadingInventory ? (
           <div className="glass-panel p-12 flex flex-col items-center justify-center text-zinc-400 space-y-4">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-gold" />
@@ -340,13 +347,13 @@ export default function DatabaseTryOnSuite({
           </div>
         ) : matchedEyeglass ? (
           <div className="glass-panel p-6 md:p-8 space-y-6 relative border border-brand-gold/30 bg-black/40 rounded-xl shadow-2xl">
-            
+
             {/* Top row details */}
             <div className="flex flex-wrap justify-between items-start gap-4">
               <div>
                 <span className="font-mono text-[9px] bg-brand-gold/10 text-brand-gold border border-brand-gold/30 px-3 py-1 uppercase tracking-widest font-bold inline-block mb-3 rounded-full">
-                  {isArabic 
-                    ? `مطابقة هيكلية لشكل الوجه الـ ${analysisResult.faceShapeAr}` 
+                  {isArabic
+                    ? `مطابقة هيكلية لشكل الوجه الـ ${analysisResult.faceShapeAr}`
                     : `Optimal Match for ${analysisResult.faceShape} Profile`}
                 </span>
                 <h4 className="font-serif text-3xl md:text-4xl text-white capitalize leading-tight font-medium">
@@ -356,10 +363,10 @@ export default function DatabaseTryOnSuite({
                   {isArabic ? "العلامة التجارية:" : "Bespoke Brand:"} <span className="text-zinc-200 font-semibold capitalize">{matchedEyeglass.brand}</span>
                 </p>
               </div>
-              
+
               <div className="text-right">
                 <p className="font-serif text-3xl md:text-4xl text-brand-gold font-bold leading-none">
-                  {isArabic 
+                  {isArabic
                     ? `${Math.round((matchedEyeglass.price || 95) * 3.75)} ر.س`
                     : `$${(matchedEyeglass.price || 95).toFixed(2)}`}
                 </p>
@@ -390,13 +397,13 @@ export default function DatabaseTryOnSuite({
               <span className="font-mono text-[8px] text-zinc-500 uppercase tracking-widest block">
                 {isArabic ? "معاينة المنتج الحقيقي من المخزون" : "High-Resolution Inventory Preview"}
               </span>
-              <div className="aspect-[2.2/1] bg-gradient-to-b from-[#161616] to-[#0A0A0A] border border-white/10 rounded-lg flex items-center justify-center p-6 relative overflow-hidden shadow-inner group">
+              <div className="aspect-[2.2/1] bg-linear-to-b from-[#161616] to-[#0A0A0A] border border-white/10 rounded-lg flex items-center justify-center p-6 relative overflow-hidden shadow-inner group">
                 <div className="absolute inset-0 bg-brand-gold/5 opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
                 {matchedMediaUrl ? (
                   <>
-                    <img 
-                      src={matchedMediaUrl} 
-                      alt="Eyeglass Product" 
+                    <img
+                      src={matchedMediaUrl}
+                      alt="Eyeglass Product"
                       className="max-h-full max-w-full object-contain filter drop-shadow-[0_15px_25px_color-mix(in_srgb,var(--color-brand-gold)_20%,transparent)] transition-transform duration-500 group-hover:scale-105"
                       referrerPolicy="no-referrer"
                     />
@@ -430,8 +437,8 @@ export default function DatabaseTryOnSuite({
                       ? "هذا العرض يستخدم رسماً توضيحياً فقط. لا تُرسل صور ولا يتم الاتصال بـ Replicate."
                       : "This demo uses an illustration only. No images are sent and Replicate is not called.")
                     : isArabic
-                    ? "سنرسل صورة وجهك وإطار النظارة المحدد إلى Replicate لإنشاء معاينة افتراضية. لن تُرسل الصورة إلا عند الضغط على الزر."
-                    : "Your face photo and the selected frame image will be sent to Replicate to create a virtual preview. Nothing is sent until you click the button."}
+                      ? "سنرسل صورة وجهك وإطار النظارة المحدد إلى Replicate لإنشاء معاينة افتراضية. لن تُرسل الصورة إلا عند الضغط على الزر."
+                      : "Your face photo and the selected frame image will be sent to Replicate to create a virtual preview. Nothing is sent until you click the button."}
                 </p>
               </div>
               <button
@@ -458,7 +465,7 @@ export default function DatabaseTryOnSuite({
               )}
               {tryOnError && <p role="alert" className="text-sm text-red-400">{tryOnError}</p>}
               {tryOnPreviews.length > 0 && (
-                <div className={`grid gap-4 ${isDemo ? "grid-cols-3" : "grid-cols-1"}`}>
+                <div className={`grid gap-4 ${isDemo ? "grid-cols-3" : "grid-cols-1 md:grid-cols-3"}`}>
                   {tryOnPreviews.map((preview, index) => (
                     <div key={`${preview.frameName}-${index}`} className="space-y-3">
                       <img
@@ -466,7 +473,7 @@ export default function DatabaseTryOnSuite({
                         alt={isArabic
                           ? `${preview.frameName} على الوجه في خلفية ${preview.activityLabel || ""}`
                           : `${preview.frameName} try-on in a ${preview.activityLabel || ""} setting`}
-                        className="mx-auto max-h-[420px] w-full rounded-lg border border-white/10 object-contain"
+                        className="mx-auto max-h-105 w-full rounded-lg border border-white/10 object-contain"
                       />
                       <div className="space-y-1">
                         <p className="font-serif text-sm text-white">{preview.frameName}</p>
@@ -488,22 +495,22 @@ export default function DatabaseTryOnSuite({
                         ? "هذه صور توضيحية فقط؛ لا تمثل نتائج حقيقية مولّدة بالذكاء الاصطناعي."
                         : "Illustrative mock previews only; these are not real AI-generated results.")
                       : isArabic
-                      ? "هذه معاينة مولّدة بالذكاء الاصطناعي ولا تضمن دقة المقاس أو الملاءمة."
-                      : "AI-generated preview only; fit and sizing are not guaranteed."}
+                        ? "هذه معاينة مولّدة بالذكاء الاصطناعي ولا تضمن دقة المقاس أو الملاءمة."
+                        : "AI-generated preview only; fit and sizing are not guaranteed."}
                   </p>
                 </div>
               )}
             </div>
 
             {/* Suitability Report */}
-            <div className="bg-gradient-to-br from-[#141414] to-[#0a0a0a] border border-brand-gold/20 rounded-lg p-6 space-y-3">
+            <div className="bg-linear-to-br from-[#141414] to-[#0a0a0a] border border-brand-gold/20 rounded-lg p-6 space-y-3">
               <div className="flex items-center gap-2 border-b border-white/5 pb-2">
                 <div className="w-2 h-2 bg-brand-gold rounded-full animate-pulse" />
                 <span className="font-mono text-[10px] text-brand-gold uppercase tracking-widest font-semibold">
                   {isArabic ? "تقرير الملاءمة والتحليل الجمالي الفردي" : "Bespoke Biometric Compatibility & Suitability Report"}
                 </span>
               </div>
-              
+
               <p className="text-[13.5px] text-zinc-300 leading-relaxed font-serif font-light">
                 {isArabic ? (
                   <>
@@ -526,7 +533,7 @@ export default function DatabaseTryOnSuite({
 
         {/* Lens Customization Builder & Order Bumps */}
         <div className="pt-4">
-          <LensBuilder 
+          <LensBuilder
             lifestyleFocus={focusOptions[selectedProductIndex]?.id || "digital"}
             isArabic={isArabic}
             onUpgradeChange={(upgrades) => setLensUpgrades(upgrades)}
@@ -548,12 +555,12 @@ export default function DatabaseTryOnSuite({
             <Sparkles className="w-3.5 h-3.5" />
             <span>{isArabic ? `قسيمة خصم ${discountPercent}٪ لتجربة المعرض + فحص طبي مجاني` : `VIP IN-STORE PASS • ${discountPercent}% OFF + FREE CLINICAL EXAM`}</span>
           </div>
-          <h4 className="font-serif text-2xl md:text-3xl text-[#111827] font-semibold">
+          <h4 className="font-serif text-2xl md:text-3xl text-brand-charcoal font-semibold">
             {isArabic ? "هل ترغب بتجربة هذه النظارة على ملامحك الحقيقية في المعرض؟" : "Want to Try This Exact Frame in Person at Our Boutique?"}
           </h4>
           <p className="text-gray-600 text-sm max-w-2xl mx-auto leading-relaxed font-sans">
-            {isArabic 
-              ? `احجز موعداً خاصاً لتجهيز صندوق عرض خاص VIP باسمك في أقرب فرع، جرب النظارة وافحص نظرك مجاناً مع أخصائي البصريات واحصل على خصم ${discountPercent}٪ الفوري.` 
+            {isArabic
+              ? `احجز موعداً خاصاً لتجهيز صندوق عرض خاص VIP باسمك في أقرب فرع، جرب النظارة وافحص نظرك مجاناً مع أخصائي البصريات واحصل على خصم ${discountPercent}٪ الفوري.`
               : `Reserve your curated VIP try-on tray at our nearest optical boutique. Enjoy a complimentary clinical vision check and lock in your ${discountPercent}% in-store discount voucher.`}
           </p>
           <button
@@ -573,7 +580,7 @@ export default function DatabaseTryOnSuite({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4 animate-fadeIn">
           <div className="absolute inset-0 cursor-zoom-out" onClick={() => setIsImageModalOpen(false)} />
           <div className="relative max-w-5xl w-full max-h-[85vh] flex flex-col items-center justify-center">
-            
+
             <button
               onClick={() => setIsImageModalOpen(false)}
               className="absolute -top-12 right-0 bg-white/10 hover:bg-white/20 border border-white/10 text-white p-2 rounded-full transition-all cursor-pointer z-10"
@@ -614,7 +621,7 @@ export default function DatabaseTryOnSuite({
                 <RotateCcw className="w-4 h-4" />
               </button>
             </div>
-            
+
             <div className="relative w-full max-h-[70vh] flex items-center justify-center overflow-hidden bg-black/40 rounded-lg p-2">
               <img
                 src={matchedMediaUrl}
