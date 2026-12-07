@@ -8,9 +8,84 @@ dotenv.config();
 const app = express();
 
 
-// Set up body parser with large limits for webcam base64 frames or file uploads
-app.use(express.json({ limit: "20mb" }));
-app.use(express.urlencoded({ limit: "20mb", extended: true }));
+// ---- Request body handling -------------------------------------------------------------
+// On Vercel the platform may already have read and parsed the request body before Express sees
+// it, and then Express's own body parser crashes the function ("stream is not readable").
+// This reader works in both cases: it uses req.body when it is already there, and otherwise
+// reads the stream itself (local dev). Limit: 20 MB.
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
+
+function readRawBody(req: any): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("Request body is too large."), { status: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function parseMaybeJson(value: string): any {
+  if (!value) return {};
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw Object.assign(new Error("Request body is not valid JSON."), { status: 400 });
+  }
+}
+
+app.use(async (req: any, _res: any, next: any) => {
+  try {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+
+    let body: any;
+    try {
+      body = req.body; // already parsed when the platform did it
+    } catch {
+      throw Object.assign(new Error("Request body is not valid JSON."), { status: 400 });
+    }
+
+    if (body === undefined || body === null) {
+      body = req.readableEnded ? {} : parseMaybeJson(await readRawBody(req));
+    } else if (Buffer.isBuffer(body)) {
+      body = parseMaybeJson(body.toString("utf8"));
+    } else if (typeof body === "string") {
+      body = parseMaybeJson(body);
+    }
+
+    try {
+      req.body = body;
+    } catch {
+      // read-only body property: handlers will read the platform's parsed value instead
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Express 4 does not catch errors thrown inside async route handlers, which would crash the
+// serverless function. Wrap every route handler so those errors reach the error handler instead.
+const withErrorForwarding = (fn: any) => (req: any, res: any, next: any) => {
+  try {
+    const result = fn(req, res, next);
+    if (result && typeof result.catch === "function") result.catch(next);
+  } catch (err) {
+    next(err);
+  }
+};
+for (const method of ["get", "post"] as const) {
+  const original = (app as any)[method].bind(app);
+  (app as any)[method] = (path: any, ...handlers: any[]) =>
+    handlers.length === 0 ? original(path) : original(path, ...handlers.map(withErrorForwarding));
+}
 
 
 // Lazy-initialize Gemini client to prevent crashes if the API key is not present on startup
@@ -726,5 +801,12 @@ function getFallbackAnalysis(
     ]
   };
 }
+
+// Last-resort error handler: return JSON with the real reason instead of an empty 500.
+app.use((err: any, _req: any, res: any, _next: any) => {
+  console.error("Unhandled server error:", err);
+  const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
+  res.status(status).json({ error: `Server error: ${err?.message || "unknown error"}` });
+});
 
 export default app;
